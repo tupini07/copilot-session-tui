@@ -5388,7 +5388,7 @@ mod tests {
             },
         )
         .unwrap();
-        crate::synchronized_frame(&mut terminal, |frame| {
+        crate::synchronized_frame(&mut terminal, false, |frame| {
             crate::ui::draw(frame, app);
             let links = if links {
                 app.visible_hyperlinks()
