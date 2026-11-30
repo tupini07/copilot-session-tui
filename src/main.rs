@@ -1721,7 +1721,8 @@ fn pump_mux(app: &mut App) -> Result<bool> {
 /// No view asks for the terminal's real cursor — panes paint their own — so ratatui
 /// leaves it hidden for the whole session and nothing drags it across the screen.
 fn draw_frame(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, app: &mut App) -> Result<()> {
-    synchronized_frame(terminal, |frame| {
+    let wipe_first = std::mem::take(&mut app.picture_left_on_screen);
+    synchronized_frame(terminal, wipe_first, |frame| {
         ui::draw(frame, app);
         // Read after drawing, so the pane's position is the one this frame used.
         let links = app.visible_hyperlinks();
@@ -1741,15 +1742,21 @@ fn draw_frame(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, app: &mut A
 ///
 /// Both go in the same update as the frame, so the terminal never shows a moment where
 /// the text is there and the link behind it is not, or the popup is there and empty.
+///
+/// `wipe_first` erases the terminal and has every cell written again. It is for pixels
+/// a closed image viewer left behind, which a frame that only sends changed cells does
+/// not reliably cover. Inside the same update, so the erased screen is never shown.
 fn synchronized_frame<W: io::Write>(
     terminal: &mut Terminal<CrosstermBackend<W>>,
+    wipe_first: bool,
     render: impl FnOnce(&mut ratatui::Frame) -> (Vec<ui::hyperlinks::HyperlinkRun>, Vec<u8>),
 ) -> Result<()> {
     execute!(terminal.backend_mut(), BeginSynchronizedUpdate)?;
     let mut links = Vec::new();
     let mut paint = Vec::new();
-    let drawn = terminal
-        .draw(|frame| (links, paint) = render(frame))
+    let wiped = if wipe_first { terminal.clear() } else { Ok(()) };
+    let drawn = wiped
+        .and_then(|()| terminal.draw(|frame| (links, paint) = render(frame)))
         .map(|frame| {
             let mut bytes = ui::hyperlinks::overlay(&links, frame.buffer);
             bytes.extend_from_slice(&paint);
@@ -2023,7 +2030,7 @@ mod tests {
         )
         .expect("fixed viewport needs no terminal");
 
-        synchronized_frame(&mut terminal, |frame| {
+        synchronized_frame(&mut terminal, false, |frame| {
             frame.render_widget(ratatui::widgets::Paragraph::new("hello"), frame.area());
             (Vec::new(), Vec::new())
         })
@@ -2044,6 +2051,45 @@ mod tests {
         assert!(
             !written.contains("\x1b[?25h"),
             "frame turned the real cursor on: {written:?}"
+        );
+    }
+
+    #[test]
+    fn a_frame_after_a_closed_picture_wipes_the_screen_and_writes_unchanged_cells_again() {
+        let recorder = Recorder::default();
+        let mut terminal = Terminal::with_options(
+            CrosstermBackend::new(recorder.clone()),
+            ratatui::TerminalOptions {
+                viewport: ratatui::Viewport::Fixed(ratatui::layout::Rect::new(0, 0, 8, 2)),
+            },
+        )
+        .expect("fixed viewport needs no terminal");
+        let mut frame_written = |wipe_first: bool| {
+            recorder.0.lock().unwrap().clear();
+            synchronized_frame(&mut terminal, wipe_first, |frame| {
+                frame.render_widget(ratatui::widgets::Paragraph::new("hello"), frame.area());
+                (Vec::new(), Vec::new())
+            })
+            .expect("recording writer cannot fail");
+            String::from_utf8_lossy(&recorder.0.lock().unwrap()).into_owned()
+        };
+
+        frame_written(false);
+        // The same frame again changes no cell, so nothing is sent. That is the frame a
+        // closed viewer used to get where its blank cells matched the pane's, and why
+        // strips of the picture stayed on the empty rows.
+        let unchanged = frame_written(false);
+        assert!(!unchanged.contains("hello"), "{unchanged:?}");
+
+        let wiped = frame_written(true);
+        let begin = wiped.find("\x1b[?2026h");
+        // This fixed test viewport is erased by blanking its rows; a full screen gets
+        // the terminal's own erase. Either takes the pixels with it.
+        let erase = wiped.find("        ");
+        let text = wiped.find("hello");
+        assert!(
+            begin.is_some() && begin < erase && erase < text,
+            "the erase belongs inside the update and before the cells: {wiped:?}"
         );
     }
 

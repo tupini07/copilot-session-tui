@@ -154,6 +154,12 @@ impl ImageViewer {
             .collect()
     }
 
+    /// Whether Sixel was written that the terminal still shows. Pixels are not cells:
+    /// nothing ratatui draws afterwards is sure to cover them.
+    pub fn left_pixels_on_screen(&self) -> bool {
+        self.graphics == HostGraphics::Sixel && self.painted.is_some()
+    }
+
     /// The bytes that put the picture on the terminal after a frame, or nothing when it
     /// is already there or not drawn with Sixel.
     pub fn paint(&mut self) -> Vec<u8> {
@@ -286,6 +292,25 @@ mod tests {
             first,
             "a resize clears the screen, so it goes again"
         );
+    }
+
+    #[test]
+    fn only_a_sixel_that_was_written_is_left_on_the_screen_for_the_next_frame_to_wipe() {
+        let mut sixel = viewer(100, 100, HostGraphics::Sixel);
+        assert!(
+            !sixel.left_pixels_on_screen(),
+            "closed before a frame drew it, nothing to wipe"
+        );
+        sixel.placed(Rect::new(2, 2, 10, 5), Rect::new(0, 0, 80, 24));
+        sixel.paint();
+        assert!(sixel.left_pixels_on_screen());
+
+        // Half-blocks are ordinary cells, which the next frame replaces by itself, so
+        // wiping the screen there would only be a flash.
+        let mut blocks = viewer(100, 100, HostGraphics::HalfBlocks);
+        blocks.placed(Rect::new(2, 2, 10, 5), Rect::new(0, 0, 80, 24));
+        blocks.paint();
+        assert!(!blocks.left_pixels_on_screen());
     }
 
     #[test]

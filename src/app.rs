@@ -984,6 +984,11 @@ pub struct App {
     pub host_graphics: crate::image_viewer::HostGraphics,
     /// The picture open over the attached view, if any.
     pub image_viewer: Option<crate::image_viewer::ImageViewer>,
+    /// A closed viewer's Sixel is still on the terminal, so the next frame has to wipe
+    /// the screen first. ratatui only rewrites cells that changed, and a blank cell of
+    /// the popup over a blank cell of the pane is no change where the theme gives both
+    /// the same colour, which left strips of the picture on every empty row.
+    pub picture_left_on_screen: bool,
     /// The list of what is running behind a session, when open.
     pub background_popup: Option<crate::background::Popup>,
     /// When marked processes were last checked for having exited.
@@ -1219,6 +1224,7 @@ impl App {
                 crate::image_viewer::detect_host_graphics(|name| std::env::var_os(name).is_some())
             },
             image_viewer: None,
+            picture_left_on_screen: false,
             background_popup: None,
             background_checked: Instant::now(),
             background_summary_shown: None,
@@ -2425,7 +2431,9 @@ impl App {
     }
 
     pub fn close_image_viewer(&mut self) {
-        self.image_viewer = None;
+        if let Some(viewer) = self.image_viewer.take() {
+            self.picture_left_on_screen |= viewer.left_pixels_on_screen();
+        }
     }
 
     /// Open the list of what is running behind the focused session.
