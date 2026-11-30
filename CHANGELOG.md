@@ -3,6 +3,10 @@
 What changed in CST, newest first. Written for people using it, not for the code.
 Earlier releases: https://github.com/tupini07/copilot-session-tui/releases
 
+## v0.43.1 - 2026-11-30
+
+- Closing the image viewer no longer leaves strips of the picture on the screen.
+
 ## v0.43.0 - 2026-11-27
 
 - Hide a whole project from the session list with h, and bring it back with H then h.
