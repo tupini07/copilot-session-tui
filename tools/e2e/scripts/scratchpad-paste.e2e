@@ -1,0 +1,42 @@
+# Pasting into the scratchpad while typing puts the text where the cursor is and leaves
+# the cursor after it: at the end of a line, in the middle of one, and over several lines.
+# At the end of a line it used to land in front of the last character.
+
+size 110x30
+arg --mux
+session existing-app Existing app session
+
+wait_for Existing app session
+press enter
+wait_for Fake Copilot is idling
+
+press ctrl+b e
+wait_for Scratchpad
+type inform me that s
+wait_for inform me that s
+dump 01-typed
+
+paste PASTED
+wait_for inform me that sPASTED
+# What is typed next follows the pasted text, so the cursor was left after it.
+type x
+wait_for inform me that sPASTEDx
+dump 02-pasted-at-the-end
+
+press left left left
+paste -MID-
+wait_for sPAST-MID-EDx
+type y
+wait_for sPAST-MID-yEDx
+dump 03-pasted-in-the-middle
+
+press end
+# A paste of two lines, written as raw bytes because `paste` takes one line. The line
+# break is a carriage return, which is what a terminal sends for one in a paste.
+key \e[200~-one\rtwo\e[201~
+wait_for two
+type z
+wait_for twoz
+expect sPAST-MID-yEDx-one
+expect_not onetwo
+dump 04-pasted-two-lines

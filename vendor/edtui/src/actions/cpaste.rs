@@ -4,7 +4,7 @@ use jagged::{index::RowIndex, Index2};
 
 use crate::{
     clipboard::ClipboardTrait,
-    helper::{append_str, insert_str, max_row},
+    helper::{append_str, insert_char, insert_str, max_row},
     EditorState,
 };
 
@@ -27,6 +27,23 @@ fn paste(state: &mut EditorState, before: bool) {
 
     state.capture();
     state.clamp_column();
+
+    // While typing, the cursor sits between two characters and pasted text belongs
+    // exactly there, with the cursor left after it, as if it had been typed. Vim's `p`
+    // below puts text after the character under the cursor, which in insert mode is
+    // one character too far, and at the end of a line overshot and wrapped round to
+    // land in front of the last character instead.
+    if state.mode == crate::EditorMode::Insert {
+        let s = if state.view.single_line {
+            s.replace('\n', " ").replace('\r', "")
+        } else {
+            s
+        };
+        for ch in s.chars() {
+            insert_char(&mut state.lines, &mut state.cursor, ch, false);
+        }
+        return;
+    }
 
     if state.view.single_line {
         let s = s.replace('\n', " ").replace('\r', "");
@@ -194,6 +211,46 @@ mod tests {
 
         assert_eq!(state.cursor, Index2::new(0, 3));
         assert_eq!(state.lines, Lines::from("text"));
+    }
+
+    #[test]
+    fn test_paste_while_typing_goes_where_the_cursor_is_and_leaves_it_after_the_text() {
+        // At the end of a line, where typing leaves the cursor.
+        let mut state = test_state();
+        state.mode = EditorMode::Insert;
+        state.cursor = Index2::new(2, 4);
+        state.clip.set_text(String::from("abc"));
+        Paste.execute(&mut state);
+        assert_eq!(state.lines, Lines::from("Hello World!\n\n123.abc"));
+        assert_eq!(state.cursor, Index2::new(2, 7));
+
+        // In the middle of a line: in front of the character the cursor is on.
+        let mut state = test_state();
+        state.mode = EditorMode::Insert;
+        state.cursor = Index2::new(0, 5);
+        state.clip.set_text(String::from(","));
+        Paste.execute(&mut state);
+        assert_eq!(state.lines, Lines::from("Hello, World!\n\n123."));
+        assert_eq!(state.cursor, Index2::new(0, 6));
+
+        // Several lines, the first starting with a line break: the break is text here,
+        // not Vim's sign for a whole yanked line.
+        let mut state = test_state();
+        state.mode = EditorMode::Insert;
+        state.cursor = Index2::new(0, 5);
+        state.clip.set_text(String::from("\none\ntwo"));
+        Paste.execute(&mut state);
+        assert_eq!(state.lines, Lines::from("Hello\none\ntwo World!\n\n123."));
+        assert_eq!(state.cursor, Index2::new(2, 3));
+
+        // An empty line.
+        let mut state = test_state();
+        state.mode = EditorMode::Insert;
+        state.cursor = Index2::new(1, 0);
+        state.clip.set_text(String::from("x"));
+        Paste.execute(&mut state);
+        assert_eq!(state.lines, Lines::from("Hello World!\nx\n123."));
+        assert_eq!(state.cursor, Index2::new(1, 1));
     }
 
     #[test]
