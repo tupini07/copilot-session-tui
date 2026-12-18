@@ -3,6 +3,14 @@
 What changed in CST, newest first. Written for people using it, not for the code.
 Earlier releases: https://github.com/tupini07/copilot-session-tui/releases
 
+## v0.44.0 - 2026-12-18
+
+- Send one message to every open session: press the prefix twice and type broadcast.
+- A broadcast waits for a working session to finish and skips ones holding your draft or question.
+- Ctrl+click on a link to a file named without its folder shows it in the file manager.
+- Pasting into the scratchpad while typing puts the text where the cursor is.
+- A link CST refuses to open is now named in the message, so you can see what it pointed at.
+
 ## v0.43.1 - 2026-11-30
 
 - Closing the image viewer no longer leaves strips of the picture on the screen.
