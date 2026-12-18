@@ -1,0 +1,104 @@
+# One message to every open session: the idle one gets it at once, the working one
+# when its turn ends, and the ones holding a draft or an open question are left alone
+# and named. Also Enter on an empty box, a paste, and Esc.
+
+size 110x30
+arg --mux
+timeout 20000
+session alpha Alpha idle
+session bravo Bravo working
+session charlie Charlie draft
+session delta Delta question
+
+wait_for Delta question
+press enter
+wait_for --resume=00000001-0000-4000-8000-000000000001
+wait_for Fake Copilot is idling
+press ctrl+b d
+wait_for Delta question
+press down
+press enter
+wait_for --resume=00000002-0000-4000-8000-000000000002
+press ctrl+b d
+wait_for Delta question
+press down
+press enter
+wait_for --resume=00000003-0000-4000-8000-000000000003
+press ctrl+b d
+wait_for Delta question
+press down
+press enter
+wait_for --resume=00000004-0000-4000-8000-000000000004
+wait_for Fake Copilot is idling
+
+# Delta asks something and waits for the answer.
+type e2e:ask 300 Which one? | Red | Green
+press enter
+wait 2500
+
+# Charlie holds a half-typed message of the user's.
+press ctrl+b p
+wait_for --resume=00000003-0000-4000-8000-000000000003
+type half typed thought
+
+# Bravo is in the middle of a turn.
+press ctrl+b p
+wait_for --resume=00000002-0000-4000-8000-000000000002
+type e2e:work 14000 Busy
+press enter
+
+press ctrl+b p
+wait_for --resume=00000001-0000-4000-8000-000000000001
+
+press ctrl+b ctrl+b
+type broadcast
+wait_for Broadcast to open sessions
+press enter
+wait_for What every open session should know
+wait_for Goes to 1 session now, 1 session when its turn ends.
+dump 01-empty-box
+
+# Enter on an empty box sends nothing and leaves it open.
+press enter
+expect What every open session should know
+
+type The PC restarted
+paste  after a power outage
+wait_for The PC restarted after a power outage
+dump 02-typed-and-pasted
+
+# Esc sends nothing.
+press esc
+wait_gone Goes to 1 session now
+expect_not Fake Copilot received: [Broadcast
+
+press ctrl+b ctrl+b
+type broadcast
+wait_for Broadcast to open sessions
+press enter
+wait_for What every open session should know
+type The PC restarted after a power outage
+press enter
+wait_for Broadcast: sent to 1, waiting for 1, skipped 2
+wait_for Fake Copilot received: [Broadcast to every open session] The PC restarted after a power outage
+dump 03-sent-idle-session-has-it
+
+# The working session has not been interrupted, and gets it once its turn is over.
+press ctrl+b n
+wait_for --resume=00000002-0000-4000-8000-000000000002
+expect_not Fake Copilot received: [Broadcast
+wait_for Fake Copilot received: [Broadcast to every open session] The PC restarted after a power outage
+dump 04-working-session-got-it-after-its-turn
+
+# The draft is as it was left.
+press ctrl+b n
+wait_for --resume=00000003-0000-4000-8000-000000000003
+expect half typed thought
+expect_not [Broadcast
+dump 05-draft-untouched
+
+# The question was not answered with the broadcast.
+press ctrl+b n
+wait_for --resume=00000004-0000-4000-8000-000000000004
+expect_not [Broadcast
+dump 06-question-untouched

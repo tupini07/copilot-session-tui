@@ -515,6 +515,26 @@ restarts. A tmux-backed session's processes run inside tmux and cannot be listed
 background commands still can. Commands started before the tab was opened are not
 listed, though their processes are.
 
+### Broadcast
+
+Some news is for every session at once: the machine restarted, a branch was force-pushed,
+a service they all use is down. Open Command Search (`prefix` `prefix`), type `broadcast`,
+press `Enter`, type the message once and press `Enter` again. Each session receives it as
+a prompt of yours starting with `[Broadcast to every open session]`.
+
+The line under the box says where the message would go before you send it:
+
+- A session that is idle gets it at once.
+- A session in the middle of a turn, or one that was only just opened, gets it when it is
+  free. The turn is not interrupted.
+- A session holding a message you have typed and not sent, or waiting on your answer to a
+  question, a plan or a tool permission, is skipped and named. Text typed in there would
+  be sent with your draft, or taken as the answer.
+
+Limits: only sessions open as tabs in this CST receive it. A message still waiting for a
+session is given up when its tab is closed, when CST quits, or after three hours, and the
+status line says so. Every session it reaches ends its turn with the usual notification.
+
 ### Prompt snippets
 
 `prefix` `s` opens reusable prompts without leaving the attached session. Select one and

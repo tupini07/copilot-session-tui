@@ -90,6 +90,12 @@ pub fn handle_attached_event(app: &mut App, event: Event) {
         return;
     }
 
+    // As above: the box is typed in over live panes, so nothing may reach a chat.
+    if app.broadcast.is_some() {
+        handle_broadcast_event(app, event);
+        return;
+    }
+
     if app.command_palette.is_some() {
         handle_command_palette_event(app, event);
         return;
@@ -765,6 +771,42 @@ pub fn handle_image_viewer_event(app: &mut App, event: Event) {
     }
 }
 
+/// Keys for the broadcast box. Everything is taken, typed or not, so a key meant for
+/// the box can never land in a session.
+pub fn handle_broadcast_event(app: &mut App, event: Event) {
+    let Some(composer) = app.broadcast.as_mut() else {
+        return;
+    };
+    match event {
+        Event::Paste(text) => composer.insert(&text),
+        Event::Key(key) if key.kind == KeyEventKind::Press => match key.code {
+            KeyCode::Esc => app.broadcast = None,
+            KeyCode::Enter => app.send_broadcast(),
+            KeyCode::Backspace
+                if key
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                composer.delete_word();
+            }
+            KeyCode::Backspace => composer.backspace(),
+            KeyCode::Char('w') if key.modifiers == KeyModifiers::CONTROL => {
+                composer.delete_word();
+            }
+            KeyCode::Char('u') if key.modifiers == KeyModifiers::CONTROL => composer.text.clear(),
+            KeyCode::Char(character)
+                if !key
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                composer.insert(character.encode_utf8(&mut [0; 4]));
+            }
+            _ => {}
+        },
+        _ => {}
+    }
+}
+
 pub fn handle_command_palette_event(app: &mut App, event: Event) {
     let commands = crate::command_palette::filtered_commands(app);
     match event {
@@ -902,6 +944,10 @@ fn execute_palette_command(app: &mut App, command: CommandId) {
         }
         OpenSnippets => app.open_snippets(),
         BackgroundWork => app.open_background_popup(),
+        Broadcast => {
+            close_context_overlays(app);
+            app.open_broadcast();
+        }
         MoveTab => {
             close_context_overlays(app);
             enter_transient_mode(app, TransientMode::MoveTab);
@@ -3157,7 +3203,7 @@ pub fn handle_mux_event(app: &mut App, event: MuxEvent) -> bool {
             }
             // The turn this pane just finished may be what a queued wake was waiting
             // for, so this is the earliest safe moment to hand it over.
-            let woken = app.flush_thread_wakes();
+            let woken = app.flush_thread_wakes() | app.flush_broadcasts();
             focused || notification.is_some() || woken
         }
         MuxEvent::HostSequence(id, sequence) => {
@@ -5458,6 +5504,67 @@ mod tests {
             screen_after(&with),
             screen_after(&without),
             "reprinting the link must land exactly on itself — text and colours both"
+        );
+        let _ = app.mux.as_mut().unwrap().shutdown();
+    }
+
+    /// The broadcast box is typed in over live sessions, so every key, paste and click
+    /// while it is open is the box's, whether or not the box has a use for it.
+    #[test]
+    fn nothing_typed_into_the_broadcast_box_reaches_a_session() {
+        let mut app = attached_mux_app("broadcast-box");
+        let draft_before = app.mux.as_ref().unwrap().pane(1).unwrap().has_draft();
+        app.open_broadcast();
+        let key = |code| Event::Key(KeyEvent::new(code, KeyModifiers::NONE));
+
+        handle_attached_event(&mut app, key(KeyCode::Enter));
+        assert!(
+            app.broadcast.is_some(),
+            "Enter on an empty box sends nothing and is not a wish to close it"
+        );
+        for character in "the PC".chars() {
+            handle_attached_event(&mut app, key(KeyCode::Char(character)));
+        }
+        handle_attached_event(&mut app, Event::Paste(" restarted\nafter".to_string()));
+        handle_attached_event(&mut app, key(KeyCode::Tab));
+        handle_attached_event(&mut app, mouse_down(20, 10, KeyModifiers::CONTROL));
+        assert_eq!(
+            app.broadcast.as_ref().unwrap().text,
+            "the PC restarted after",
+            "one line: the pasted line break is a space"
+        );
+        assert_eq!(
+            app.mux.as_ref().unwrap().pane(1).unwrap().has_draft(),
+            draft_before,
+            "none of that was typed into the session under the box"
+        );
+
+        handle_attached_event(&mut app, key(KeyCode::Esc));
+        assert!(app.broadcast.is_none(), "Esc closes it");
+        assert!(app.broadcast_queue.is_empty(), "and sends nothing");
+        let _ = app.mux.as_mut().unwrap().shutdown();
+    }
+
+    /// A message waiting for a session whose tab has since been closed is given up, and
+    /// said to be: it was promised, so its going missing must not be silent.
+    #[test]
+    fn a_broadcast_waiting_for_a_closed_tab_is_given_up_out_loud() {
+        let mut app = attached_mux_app("broadcast-queue");
+        app.broadcast_queue.push(crate::broadcast::Queued {
+            session_id: "no-such-session".to_string(),
+            text: "news".to_string(),
+            since: std::time::Instant::now(),
+        });
+
+        assert!(app.flush_broadcasts());
+
+        assert!(app.broadcast_queue.is_empty());
+        assert!(
+            app.status_message
+                .as_deref()
+                .is_some_and(|message| message.starts_with("Broadcast not delivered")),
+            "got {:?}",
+            app.status_message
         );
         let _ = app.mux.as_mut().unwrap().shutdown();
     }

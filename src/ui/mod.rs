@@ -1,4 +1,5 @@
 pub mod background;
+pub mod broadcast;
 pub mod command_palette;
 pub mod diff;
 pub mod file_tree;
@@ -288,6 +289,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         whats_new::draw(f, app);
         image_viewer::draw(f, app);
         background::draw(f, app);
+        broadcast::draw(f, app);
         if app.confirm_update_restart {
             popups::draw_update_restart_confirm(f, app);
         }
