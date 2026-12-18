@@ -2377,8 +2377,13 @@ impl App {
     pub fn open_link(&mut self, raw: &str) {
         let target = match crate::links::classify(raw) {
             None => {
-                self.status_message =
-                    Some("Not opened: CST only follows web links and local files".to_string());
+                // Names the target, cut to what a status line holds, so a refusal that
+                // looks wrong can be reported with what was refused. Whatever the child
+                // put there is shown, never interpreted: control characters are dropped.
+                let shown: String = raw.chars().filter(|c| !c.is_control()).take(40).collect();
+                self.status_message = Some(format!(
+                    "Not opened: CST only follows web links and local files, not {shown}"
+                ));
                 return;
             }
             // Already open. Web links are drawn as real hyperlinks, so the terminal opened

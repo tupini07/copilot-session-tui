@@ -71,6 +71,70 @@ pub fn classify(raw: &str) -> Option<Target> {
         .then_some(Target::File(path))
 }
 
+/// The file a relative link names, taken from the folder its session works in.
+///
+/// A model that has just written `Mossglass.pdf` links to it as `[PDF](Mossglass.pdf)`,
+/// and Copilot passes that target on untouched. It names a file as surely as a full path
+/// does, only from the session's folder, which CST knows. Refusing it left the user with
+/// "CST only follows web links and local files" under a link to a local file.
+///
+/// Anything with a colon is left to [`classify`]: that is a scheme or a drive, and a
+/// scheme must go on being refused rather than be read as an odd file name. What comes
+/// out is a full path that goes through `classify` like any other, so it is revealed and
+/// never launched, exactly as if the model had written the path out.
+pub fn relative_file_link(raw: &str, folder: &Path) -> Option<PathBuf> {
+    let raw = raw.trim();
+    if raw.is_empty() || raw.chars().any(|c| c.is_control() || c == '"') || !folder.is_absolute() {
+        return None;
+    }
+    let scheme = raw.get(.."file:".len());
+    let (rest, was_url) = match scheme {
+        Some(scheme) if scheme.eq_ignore_ascii_case("file:") => (&raw["file:".len()..], true),
+        _ => (raw, false),
+    };
+    if rest.is_empty() || rest.contains(':') || rest.starts_with(['/', '\\']) {
+        return None;
+    }
+    let decoded = percent_decode(rest);
+    let named = if was_url {
+        // A URL is percent-encoded by definition.
+        under(folder, decoded.as_deref()?)
+    } else {
+        // A bare target is usually the name as it is, but a markdown link to a name with
+        // a space in it is written `My%20Deck.pdf`. Whichever names a file wins, and the
+        // name as written when neither does.
+        let literal = under(folder, rest)?;
+        match decoded
+            .as_deref()
+            .and_then(|decoded| under(folder, decoded))
+        {
+            Some(decoded) if !literal.exists() && decoded.exists() => Some(decoded),
+            _ => Some(literal),
+        }
+    };
+    named.filter(|path| path != folder)
+}
+
+/// `relative` joined onto `folder`, with `.` and `..` worked out rather than left in:
+/// Explorer is handed this path to select, and does not follow them.
+fn under(folder: &Path, relative: &str) -> Option<PathBuf> {
+    use std::path::Component;
+    let mut path = folder.to_path_buf();
+    for component in Path::new(relative).components() {
+        match component {
+            Component::Normal(name) => path.push(name),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !path.pop() {
+                    return None;
+                }
+            }
+            Component::Prefix(_) | Component::RootDir => return None,
+        }
+    }
+    Some(path)
+}
+
 /// Turn the part of a `file:` URL after the scheme into a local path.
 fn file_url_path(rest: &str) -> Option<PathBuf> {
     let (authority, path) = match rest.strip_prefix("//") {
@@ -338,6 +402,75 @@ mod tests {
     fn a_relative_path_is_not_a_file_link() {
         assert_eq!(classify("index.html"), None);
         assert_eq!(classify("file:index.html"), None);
+    }
+
+    #[test]
+    fn a_relative_link_names_a_file_in_the_folder_the_session_works_in() {
+        let folder = tempfile::tempdir().unwrap();
+        let base = folder.path();
+        std::fs::create_dir(base.join("out")).unwrap();
+        std::fs::write(base.join("out").join("My Deck.pdf"), b"pdf").unwrap();
+
+        // What the model wrote in the report: a bare file name.
+        assert_eq!(
+            relative_file_link("Mossglass.pdf", base),
+            Some(base.join("Mossglass.pdf"))
+        );
+        assert_eq!(
+            relative_file_link("./out/../out/slides.pptx", base),
+            Some(base.join("out").join("slides.pptx")),
+            "`.` and `..` are worked out, since Explorer is given the result to select"
+        );
+        assert_eq!(
+            relative_file_link("file:out/slides.pptx", base),
+            Some(base.join("out").join("slides.pptx"))
+        );
+        // A space in a markdown link's target is written %20; the file on disk decides.
+        assert_eq!(
+            relative_file_link("out/My%20Deck.pdf", base),
+            Some(base.join("out").join("My Deck.pdf"))
+        );
+        assert_eq!(
+            relative_file_link("out/100%25.pdf", base),
+            Some(base.join("out").join("100%25.pdf")),
+            "no file by the decoded name, so the name stays as written"
+        );
+        // And the full path it becomes is a file link like any other.
+        let resolved = relative_file_link("Mossglass.pdf", base).unwrap();
+        assert_eq!(
+            classify(&resolved.to_string_lossy()),
+            Some(Target::File(resolved))
+        );
+    }
+
+    #[test]
+    fn a_scheme_or_a_full_path_is_never_read_as_a_relative_file_name() {
+        let folder = tempfile::tempdir().unwrap();
+        let base = folder.path();
+        for raw in [
+            // Handlers that act on a click: still refused, not looked for as files.
+            "ms-settings:privacy",
+            "javascript:alert(1)",
+            "mailto:someone@example.com",
+            "vscode://file/c:/x",
+            // The web and full paths are `classify`'s.
+            "https://example.com/a.pdf",
+            "file:///D:/gallery/index.html",
+            r"D:\gallery\index.html",
+            "/rooted/a.pdf",
+            r"\\server\share\a.pdf",
+            // Nothing a command line could be broken out of.
+            "a\".pdf",
+            "",
+            ".",
+        ] {
+            assert_eq!(relative_file_link(raw, base), None, "{raw}");
+        }
+        assert_eq!(
+            relative_file_link("a.pdf", Path::new("not/a/full/path")),
+            None,
+            "a folder that is not a full path is no place to look"
+        );
     }
 
     #[cfg(windows)]

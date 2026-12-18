@@ -232,7 +232,15 @@ pub fn handle_attached_event(app: &mut App, event: Event) {
                 .mux
                 .as_ref()
                 .and_then(|mux| under.and_then(|id| mux.pane(id)).or(mux.focused_pane()));
-            if let Some(link) = pane.and_then(|pane| pane.link_at(mouse.column, mouse.row)) {
+            if let Some(link) = pane.and_then(|pane| {
+                let link = pane.link_at(mouse.column, mouse.row)?;
+                // A file named from the session's folder, as a model links to what it
+                // just wrote, becomes the full path it stands for.
+                Some(match crate::links::relative_file_link(&link, &pane.cwd) {
+                    Some(path) => path.to_string_lossy().into_owned(),
+                    None => link,
+                })
+            }) {
                 // A link to a picture on this machine is shown by CST itself, which also
                 // works over SSH, where handing the file on could not.
                 if let Some(crate::links::Target::File(path)) = crate::links::classify(&link) {
@@ -5503,6 +5511,24 @@ mod tests {
         let _ = app.mux.as_mut().unwrap().shutdown();
     }
 
+    /// A model links to the file it just wrote by its bare name. The session's folder
+    /// says where that is, so the click reveals it instead of being refused.
+    #[test]
+    fn ctrl_clicking_a_link_to_a_bare_file_name_reveals_it_in_the_sessions_folder() {
+        let (mut app, x, y) = app_showing_a_link("relative", "Mossglass.pdf");
+        let folder = app.mux.as_ref().unwrap().pane(1).unwrap().cwd.clone();
+
+        handle_attached_event(&mut app, mouse_down(x + 10, y, KeyModifiers::CONTROL));
+
+        assert_eq!(
+            app.opened_links,
+            vec![crate::links::Target::File(folder.join("Mossglass.pdf"))],
+            "got: {:?}",
+            app.status_message
+        );
+        let _ = app.mux.as_mut().unwrap().shutdown();
+    }
+
     /// A link to a handler that acts on a click is shown, and refused when clicked.
     #[test]
     fn a_link_to_anything_but_the_web_or_a_file_is_refused() {
@@ -5514,8 +5540,9 @@ mod tests {
         assert!(
             app.status_message
                 .as_deref()
-                .is_some_and(|message| message.starts_with("Not opened")),
-            "the user is told why nothing happened, got: {:?}",
+                .is_some_and(|message| message.starts_with("Not opened")
+                    && message.ends_with("not ms-settings:privacy")),
+            "the user is told why nothing happened, and what was refused, got: {:?}",
             app.status_message
         );
         let _ = app.mux.as_mut().unwrap().shutdown();

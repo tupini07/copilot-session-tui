@@ -46,6 +46,8 @@ pub fn main() {
     // script, so it can act out what the real Copilot does without a model:
     //   e2e:print <text>        clear the screen and print <text> as is; a literal \n
     //                           starts a new row, as the real Copilot's word-wrap does
+    //   e2e:link <target> <text>  clear the screen and print <text> as a hyperlink to
+    //                           <target>, which has no spaces
     //   e2e:scrollbar           draw a bar down the last column, where the real Copilot
     //                           has its scrollbar, after whatever the rows hold
     //   e2e:say <text>          write an assistant message to the session's event log
@@ -169,6 +171,13 @@ fn act(direction: &str, events_path: Option<&std::path::Path>) {
             for row in rest.split("\\n") {
                 print!("{row}\r\n");
             }
+            let _ = std::io::stdout().flush();
+        }
+        "link" => {
+            // A hyperlink as the real Copilot draws a markdown link: the text on screen,
+            // the target carried beside it, passed on exactly as the model wrote it.
+            let (target, text) = rest.split_once(' ').unwrap_or((rest, rest));
+            print!("\x1b[2J\x1b[H\x1b]8;;{target}\x1b\\{text}\x1b]8;;\x1b\\\r\n");
             let _ = std::io::stdout().flush();
         }
         "scrollbar" => {

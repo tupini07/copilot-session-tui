@@ -1,0 +1,38 @@
+# A model links to a file it just wrote by its bare name, `[PDF](Mossglass.pdf)`.
+# Ctrl+click on that link finds the file in the session's folder. It used to be refused
+# with "CST only follows web links and local files".
+
+size 110x30
+arg --mux
+session app Existing app session
+# As over SSH, so the click says which file it means instead of opening an Explorer
+# window on the desktop of whoever runs the script.
+env SSH_TTY=1
+
+wait_for Existing app session
+press enter
+wait_for Fake Copilot is idling
+
+type e2e:link Mossglass.pdf PDF - ready to share
+press enter
+wait_for PDF - ready to share
+click_on ctrl+left ready to share
+# The status line is cut short at this width; the path is what matters.
+wait_for app{/}Mossglass.pdf is on
+expect_not CST only follows
+dump 01-bare-file-name
+
+type e2e:link out/a%20b.txt PowerPoint - editable
+press enter
+wait_for PowerPoint - editable
+click_on ctrl+left editable
+wait_for app{/}out{/}a%20b.txt is on
+dump 02-in-a-folder
+
+# A handler that acts on a click is still refused, not looked for as a file.
+type e2e:link ms-settings:privacy Privacy settings
+press enter
+wait_for Privacy settings
+click_on ctrl+left Privacy
+wait_for Not opened: CST only follows web links and local files, not ms-settings:privacy
+dump 03-scheme-still-refused
