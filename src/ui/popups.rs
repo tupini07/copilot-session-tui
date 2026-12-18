@@ -1234,6 +1234,11 @@ pub fn help_lines(app: &App) -> Vec<Line<'static>> {
         ));
         text.push(help_line(
             theme,
+            "",
+            "Type broadcast there to send one message to every open session",
+        ));
+        text.push(help_line(
+            theme,
             "?",
             "Copilot is waiting for a response or has completed work",
         ));

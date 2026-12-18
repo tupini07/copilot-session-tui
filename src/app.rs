@@ -991,6 +991,10 @@ pub struct App {
     pub picture_left_on_screen: bool,
     /// The list of what is running behind a session, when open.
     pub background_popup: Option<crate::background::Popup>,
+    /// The box a message to every open session is being typed in, when open.
+    pub broadcast: Option<crate::broadcast::Composer>,
+    /// Broadcasts waiting for a session to be able to take them.
+    pub broadcast_queue: Vec<crate::broadcast::Queued>,
     /// When marked processes were last checked for having exited.
     background_checked: Instant,
     /// The background summary last drawn for the focused session, to repaint when
@@ -1226,6 +1230,8 @@ impl App {
             image_viewer: None,
             picture_left_on_screen: false,
             background_popup: None,
+            broadcast: None,
+            broadcast_queue: Vec::new(),
             background_checked: Instant::now(),
             background_summary_shown: None,
             #[cfg(test)]
@@ -2439,6 +2445,133 @@ impl App {
         if let Some(viewer) = self.image_viewer.take() {
             self.picture_left_on_screen |= viewer.left_pixels_on_screen();
         }
+    }
+
+    /// Open the box a message to every open session is typed in.
+    pub fn open_broadcast(&mut self) {
+        self.broadcast = Some(crate::broadcast::Composer::default());
+    }
+
+    /// Every session open here with whether a broadcast would reach it now, later or
+    /// not at all, in tab order.
+    fn broadcast_standings(&self) -> Vec<(String, String, crate::broadcast::Standing)> {
+        let Some(mux) = self.mux.as_ref() else {
+            return Vec::new();
+        };
+        mux.panes
+            .iter()
+            .map(|pane| {
+                let facts = crate::broadcast::PaneFacts {
+                    running: pane.is_running(),
+                    blank: pane.is_blank(),
+                    working: pane.is_working(),
+                    waiting_on_user: pane.requires_user_action(),
+                    user_draft: pane.has_user_draft(),
+                    cst_text: pane.has_draft() && !pane.has_user_draft(),
+                };
+                (
+                    pane.session_id.clone(),
+                    pane.title.clone(),
+                    crate::broadcast::standing(facts),
+                )
+            })
+            .collect()
+    }
+
+    /// Where a broadcast would go if it were sent now, for the line under the box.
+    pub fn broadcast_forecast(&self) -> crate::broadcast::Tally {
+        let mut tally = crate::broadcast::Tally::default();
+        for (_, title, standing) in self.broadcast_standings() {
+            tally.add(&title, standing);
+        }
+        tally
+    }
+
+    /// Send what is in the box to every session that can take it, and close the box.
+    ///
+    /// Each session is judged again here rather than by what the box showed: one may
+    /// have finished its turn, or started one, while the message was being typed.
+    pub fn send_broadcast(&mut self) {
+        let Some(text) = self
+            .broadcast
+            .as_ref()
+            .and_then(|composer| crate::broadcast::message(&composer.text))
+        else {
+            // Enter on an empty box is not a wish to close it.
+            return;
+        };
+        self.broadcast = None;
+        let mut tally = crate::broadcast::Tally::default();
+        for (session_id, title, standing) in self.broadcast_standings() {
+            match standing {
+                crate::broadcast::Standing::Send => {
+                    // One session refusing the text must not cost the others theirs.
+                    if self.inject_prompt(&session_id, &text).is_ok() {
+                        tally.add(&title, standing);
+                    } else {
+                        tally.failed += 1;
+                    }
+                }
+                crate::broadcast::Standing::Queue => {
+                    self.broadcast_queue.push(crate::broadcast::Queued {
+                        session_id,
+                        text: text.clone(),
+                        since: Instant::now(),
+                    });
+                    tally.add(&title, standing);
+                }
+                crate::broadcast::Standing::Skip(_) => tally.add(&title, standing),
+            }
+        }
+        self.status_message = Some(tally.outcome());
+    }
+
+    /// Hand waiting broadcasts to the sessions that have become able to take them.
+    ///
+    /// A session that is still busy, or has since asked a question or been typed in,
+    /// keeps its message waiting: it was promised one, and late is better than never
+    /// while the news is still news. Only a closed tab, an exited session and
+    /// [`crate::broadcast::PATIENCE`] running out end the wait, and each says so.
+    pub fn flush_broadcasts(&mut self) -> bool {
+        if self.broadcast_queue.is_empty() {
+            return false;
+        }
+        let standings = self.broadcast_standings();
+        let mut changed = false;
+        // Sessions typed into in this pass. Their composer holds the text until a turn
+        // takes it, which the pane only learns after this loop.
+        let mut taken: Vec<String> = Vec::new();
+        for queued in std::mem::take(&mut self.broadcast_queue) {
+            let found = standings
+                .iter()
+                .find(|(session_id, _, _)| *session_id == queued.session_id);
+            let Some((_, title, standing)) = found else {
+                self.status_message = Some("Broadcast not delivered: a tab was closed".to_string());
+                changed = true;
+                continue;
+            };
+            let gave_up = |why: &str| format!("Broadcast not delivered to {title}: {why}");
+            match standing {
+                crate::broadcast::Standing::Send if !taken.contains(&queued.session_id) => {
+                    if let Err(error) = self.inject_prompt(&queued.session_id, &queued.text) {
+                        self.status_message = Some(gave_up(&error.to_string()));
+                    } else {
+                        taken.push(queued.session_id.clone());
+                    }
+                    changed = true;
+                }
+                crate::broadcast::Standing::Skip(crate::broadcast::Skip::Exited) => {
+                    self.status_message = Some(gave_up("the session exited"));
+                    changed = true;
+                }
+                _ if queued.since.elapsed() >= crate::broadcast::PATIENCE => {
+                    self.status_message = Some(gave_up("it was never free to take it"));
+                    changed = true;
+                }
+                _ => self.broadcast_queue.push(queued),
+            }
+        }
+        changed
     }
 
     /// Open the list of what is running behind the focused session.
