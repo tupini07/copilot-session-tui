@@ -16,10 +16,6 @@
 
 use std::time::{Duration, Instant};
 
-/// Put in front of the text, so an agent reads it as news for everyone and not as an
-/// instruction written for the work it happens to be doing.
-pub const PREFIX: &str = "[Broadcast to every open session]";
-
 /// How long a message waits for a session's turn to end before it is given up. A turn
 /// can run for an hour; news older than a few of those is better not delivered than
 /// delivered as if it were current.
@@ -58,11 +54,16 @@ impl Composer {
     }
 }
 
-/// What a session is given: the text marked as a broadcast, or nothing when the box
-/// holds only spaces.
+/// What a session is given: the text exactly as typed, or nothing when the box holds
+/// only spaces.
+///
+/// It was first sent with "[Broadcast to every open session]" in front. A session knows
+/// nothing of CST or of the other sessions, so the label told it nothing it could use
+/// and cost every recipient the tokens; the message reads as what it is, something the
+/// user said.
 pub fn message(text: &str) -> Option<String> {
     let text = text.trim();
-    (!text.is_empty()).then(|| format!("{PREFIX} {text}"))
+    (!text.is_empty()).then(|| text.to_string())
 }
 
 /// What is known about a session's pane when a broadcast is about to reach it.
@@ -318,10 +319,11 @@ mod tests {
     }
 
     #[test]
-    fn the_text_is_marked_as_a_broadcast_and_an_empty_box_sends_nothing() {
+    fn a_session_gets_the_text_as_typed_with_no_label_and_an_empty_box_sends_nothing() {
         assert_eq!(
             message("  the PC restarted  ").as_deref(),
-            Some("[Broadcast to every open session] the PC restarted")
+            Some("the PC restarted"),
+            "a session does not know what CST is, so a label in front is only tokens"
         );
         assert_eq!(message("   "), None);
     }
