@@ -3,6 +3,11 @@
 What changed in CST, newest first. Written for people using it, not for the code.
 Earlier releases: https://github.com/tupini07/copilot-session-tui/releases
 
+## v0.44.1 - 2026-12-23
+
+- A broadcast reaches each session exactly as you typed it, with no label in front.
+- A command Copilot left running is listed once in Background work, not again as its shell.
+
 ## v0.44.0 - 2026-12-18
 
 - Send one message to every open session: press the prefix twice and type broadcast.
