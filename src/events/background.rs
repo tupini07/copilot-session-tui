@@ -141,9 +141,9 @@ impl BackgroundTracker {
             .and_then(|call| call.started)
             .zip(timestamp(line))
             .and_then(|(started, now)| (now - started).to_std().ok())
-            .filter(|elapsed| *elapsed <= LONGEST_BELIEVED_WAIT)
-            .unwrap_or_default();
+            .filter(|elapsed| *elapsed <= LONGEST_BELIEVED_WAIT);
         let description = call.and_then(|call| call.description);
+        let written = timestamp(line);
         if let Some(rest) = after(line, STARTED) {
             let detached = rest.starts_with(b"detached background with shellId: ");
             let id = between(rest, b"background with shellId: ", b">")?;
@@ -155,6 +155,7 @@ impl BackgroundTracker {
                 description: description.unwrap_or_else(|| id.to_string()),
                 detached,
                 running_for: Duration::ZERO,
+                began: written,
             });
         }
         if let Some((id, rest)) = still_running(line) {
@@ -163,11 +164,17 @@ impl BackgroundTracker {
                 return None;
             }
             let said = &rest[..rest.len().min(80)];
+            let running_for = seconds_after(said).or(since_call);
             return Some(LifecycleEvent::BackgroundStarted {
                 shell_id: id.to_string(),
                 description: description.unwrap_or_else(|| id.to_string()),
                 detached: contains(said, b" in detached background "),
-                running_for: seconds_after(said).unwrap_or(since_call),
+                running_for: running_for.unwrap_or_default(),
+                // Without a figure for how long it has run, the moment of the notice
+                // is not when it began, and saying so would tie it to the wrong shell.
+                began: written.zip(running_for).and_then(|(written, running_for)| {
+                    written.checked_sub_signed(chrono::Duration::from_std(running_for).ok()?)
+                }),
             });
         }
         if self.open.is_empty() {
@@ -417,6 +424,7 @@ mod tests {
                 description: "Train the model".into(),
                 detached: true,
                 running_for: Duration::ZERO,
+                began: None,
             })
         );
 
@@ -434,6 +442,7 @@ mod tests {
                 description: "Watch the build".into(),
                 detached: false,
                 running_for: Duration::ZERO,
+                began: None,
             })
         );
     }
@@ -452,6 +461,7 @@ mod tests {
                 description: "campaign".into(),
                 detached: true,
                 running_for: Duration::ZERO,
+                began: None,
             })
         );
     }
@@ -480,6 +490,7 @@ mod tests {
                 description: r#"Run the "slow" audit"#.into(),
                 detached: false,
                 running_for: Duration::from_secs(180),
+                began: "2026-10-29T05:45:03Z".parse().ok(),
             })
         );
         // Looked in on later and still going: not a second start.
@@ -522,6 +533,7 @@ mod tests {
                 description: "verify".into(),
                 detached: false,
                 running_for: Duration::from_secs(120),
+                began: None,
             })
         );
 
@@ -558,6 +570,7 @@ mod tests {
                 description: "Run the audit".into(),
                 detached: false,
                 running_for: Duration::from_secs(90),
+                began: "2026-10-29T05:44:03Z".parse().ok(),
             })
         );
     }
@@ -579,6 +592,7 @@ mod tests {
                 description: "149".into(),
                 detached: false,
                 running_for: Duration::ZERO,
+                began: None,
             })
         );
     }
@@ -600,6 +614,7 @@ mod tests {
                 description: "campaign".into(),
                 detached: true,
                 running_for: Duration::from_secs(30),
+                began: None,
             })
         );
     }

@@ -1,0 +1,81 @@
+# A command Copilot leaves running is two things to CST: a record in the log, with the
+# name Copilot gave it, and a shell the system lists. Listed as two rows they read as
+# two jobs, each to be marked. This checks one job is one row, that a process no
+# command accounts for is still offered, that two jobs started together are two rows,
+# and that a mark made on the one row is still there when the list is opened again.
+
+size 110x30
+arg --mux
+# A loaded machine can take longer than the default ten seconds to open a session.
+timeout 60000
+session existing-app Training run
+
+wait_for Training run
+press enter
+wait_for Fake Copilot is idling
+
+# One job: the record and the shell behind it. The shell runs ping -n 91.
+type e2e:background-job 90 batch Run the authorized batch
+press enter
+wait_for left a command running: batch
+
+press ctrl+b b
+wait_for Background work:
+wait_for Run the authorized batch
+wait_for Watched work shows on the tab
+expect_not ping -n 91
+dump 01-one-job-one-row
+
+# A process started with no command in the log is nobody's but its own, and stays.
+press esc
+wait_gone Background work:
+type e2e:spawn 60
+press enter
+wait_for Fake Copilot started a process
+press ctrl+b b
+wait_for Background work:
+wait_for ping -n 61
+expect Run the authorized batch
+expect_not ping -n 91
+dump 02-unpaired-process-stays
+
+# Two more jobs, one straight after the other.
+press esc
+wait_gone Background work:
+type e2e:background-job 80 server Start the review server
+press enter
+wait_for left a command running: server
+type e2e:background-job 70 render Render the samples
+press enter
+wait_for left a command running: render
+press ctrl+b b
+wait_for Background work:
+wait_for Render the samples
+wait_for ping -n 61
+expect Start the review server
+expect_not ping -n 91
+expect_not ping -n 81
+expect_not ping -n 71
+dump 03-three-jobs-three-rows
+
+# Marking the one row, closing and opening again: still one row, still marked.
+press space
+wait_for Watching: Run the authorized batch
+press esc
+wait_gone Background work:
+wait_for background: Run the authorized batch
+press ctrl+b b
+wait_for Background work:
+wait_for ping -n 61
+expect watching
+expect_not ping -n 91
+dump 04-marked-and-reopened
+
+# Listing again does not bring the shells back either.
+press r
+wait_for Listing this session
+wait_for ping -n 61
+expect_not ping -n 91
+expect_not ping -n 81
+expect_not ping -n 71
+dump 05-listed-again

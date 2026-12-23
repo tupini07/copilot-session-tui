@@ -66,6 +66,10 @@ pub enum LifecycleEvent {
         /// How long it had been going when it was reported: nothing for a command
         /// started in the background, the wait it outlived for one moved there.
         running_for: Duration,
+        /// When it began, by the log's own clock, where the record said. This is what
+        /// ties the command to the shell the system lists for it, so it must not be
+        /// the moment CST happened to read the record.
+        began: Option<chrono::DateTime<chrono::Utc>>,
     },
     /// A background command reported as started has finished or was stopped.
     BackgroundEnded {

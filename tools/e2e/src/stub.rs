@@ -63,6 +63,8 @@ pub fn main() {
     //                    record a command left running in the background
     //   e2e:background-done <shellId>   record that command ending
     //   e2e:spawn <seconds>  start a process under a shell, alive about that long
+    //   e2e:background-job <seconds> <shellId> <description>
+    //                    both at once: the record, and the shell it is about
     let events_path = events_path(&args);
     enable_virtual_terminal_input();
     std::thread::spawn(move || {
@@ -296,9 +298,18 @@ fn act(direction: &str, events_path: Option<&std::path::Path>) {
             println!("Fake Copilot finished a turn.");
             let _ = std::io::stdout().flush();
         }
-        "background" => {
+        "background" | "background-job" => {
             // A command left running, as the real Copilot's log records it: the call
             // with its description, then the result naming the shell it runs under.
+            // As a job it also has the shell, started between the two records as the
+            // real one is, so the system lists a process for the same piece of work.
+            let (seconds, rest) = match verb {
+                "background-job" => {
+                    let (seconds, rest) = rest.trim().split_once(' ').unwrap_or((rest.trim(), ""));
+                    (seconds.parse::<u64>().ok(), rest)
+                }
+                _ => (None, rest),
+            };
             let (shell, description) = rest.trim().split_once(' ').unwrap_or((rest.trim(), ""));
             let Some(path) = events_path else { return };
             let number = ASKED.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
@@ -311,6 +322,11 @@ fn act(direction: &str, events_path: Option<&std::path::Path>) {
                     now_stamp()
                 ),
             );
+            if let Some(seconds) = seconds {
+                if let Err(error) = spawn_under_a_shell(seconds) {
+                    println!("Fake Copilot could not start a process: {error}");
+                }
+            }
             append_event(
                 path,
                 &format!(
@@ -339,18 +355,7 @@ fn act(direction: &str, events_path: Option<&std::path::Path>) {
             // what a command the model ran looks like to the system. `ping` and `sleep`
             // are the two things sure to be there.
             let seconds: u64 = rest.trim().parse().unwrap_or(10);
-            let spawned = if cfg!(windows) {
-                std::process::Command::new("cmd")
-                    .args(["/c", &format!("ping -n {} 127.0.0.1 >nul", seconds + 1)])
-                    .stdin(std::process::Stdio::null())
-                    .spawn()
-            } else {
-                std::process::Command::new("sh")
-                    .args(["-c", &format!("sleep {seconds}; true")])
-                    .stdin(std::process::Stdio::null())
-                    .spawn()
-            };
-            match spawned {
+            match spawn_under_a_shell(seconds) {
                 Ok(_) => println!("Fake Copilot started a process."),
                 Err(error) => println!("Fake Copilot could not start a process: {error}"),
             }
@@ -364,6 +369,20 @@ fn act(direction: &str, events_path: Option<&std::path::Path>) {
             let _ = std::io::stdout().flush();
         }
         _ => {}
+    }
+}
+
+fn spawn_under_a_shell(seconds: u64) -> std::io::Result<std::process::Child> {
+    if cfg!(windows) {
+        std::process::Command::new("cmd")
+            .args(["/c", &format!("ping -n {} 127.0.0.1 >nul", seconds + 1)])
+            .stdin(std::process::Stdio::null())
+            .spawn()
+    } else {
+        std::process::Command::new("sh")
+            .args(["-c", &format!("sleep {seconds}; true")])
+            .stdin(std::process::Stdio::null())
+            .spawn()
     }
 }
 
