@@ -121,6 +121,8 @@ sends a notification. `e2e:background <shellId> <description>` records a command
 running in the background as the real Copilot's log does, `e2e:background-done <shellId>`
 records it ending, and `e2e:spawn <seconds>` starts a real process under a shell of the
 stub's, alive about that long, for a script that marks a process by hand.
+`e2e:background-job <seconds> <shellId> <description>` does both at once, the record and
+the shell it is about, which is what one real background command looks like to CST.
 `e2e:link <target> <text>` clears the pane's screen and prints `<text>` as a hyperlink to
 `<target>` (no spaces in it), the way Copilot draws a markdown link;
 `e2e:scrollbar` draws a bar down the last column, as the real Copilot's scrollbar is, so

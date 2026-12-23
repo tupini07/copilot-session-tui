@@ -141,9 +141,12 @@ impl BackgroundTracker {
             .and_then(|call| call.started)
             .zip(timestamp(line))
             .and_then(|(started, now)| (now - started).to_std().ok())
-            .filter(|elapsed| *elapsed <= LONGEST_BELIEVED_WAIT)
-            .unwrap_or_default();
+            .filter(|elapsed| *elapsed <= LONGEST_BELIEVED_WAIT);
+        // Only shell calls are remembered, so this tells the command's own result from
+        // a later look at its shell.
+        let own_result = call.is_some();
         let description = call.and_then(|call| call.description);
+        let written = timestamp(line);
         if let Some(rest) = after(line, STARTED) {
             let detached = rest.starts_with(b"detached background with shellId: ");
             let id = between(rest, b"background with shellId: ", b">")?;
@@ -155,6 +158,7 @@ impl BackgroundTracker {
                 description: description.unwrap_or_else(|| id.to_string()),
                 detached,
                 running_for: Duration::ZERO,
+                began: written,
             });
         }
         if let Some((id, rest)) = still_running(line) {
@@ -163,11 +167,22 @@ impl BackgroundTracker {
                 return None;
             }
             let said = &rest[..rest.len().min(80)];
+            let running_for = seconds_after(said).or(since_call);
             return Some(LifecycleEvent::BackgroundStarted {
                 shell_id: id.to_string(),
                 description: description.unwrap_or_else(|| id.to_string()),
                 detached: contains(said, b" in detached background "),
-                running_for: seconds_after(said).unwrap_or(since_call),
+                running_for: running_for.unwrap_or_default(),
+                // Only the command's own result can date it. A later look says "after
+                // 600 seconds" too, and means how long that look waited: seen on a real
+                // log, three in a row on one shell. Without a figure at all, the moment
+                // of the notice is not when it began either. A wrong date would tie the
+                // command to whatever shell did start then.
+                began: written.filter(|_| own_result).zip(running_for).and_then(
+                    |(written, running_for)| {
+                        written.checked_sub_signed(chrono::Duration::from_std(running_for).ok()?)
+                    },
+                ),
             });
         }
         if self.open.is_empty() {
@@ -417,6 +432,7 @@ mod tests {
                 description: "Train the model".into(),
                 detached: true,
                 running_for: Duration::ZERO,
+                began: None,
             })
         );
 
@@ -434,6 +450,7 @@ mod tests {
                 description: "Watch the build".into(),
                 detached: false,
                 running_for: Duration::ZERO,
+                began: None,
             })
         );
     }
@@ -452,6 +469,7 @@ mod tests {
                 description: "campaign".into(),
                 detached: true,
                 running_for: Duration::ZERO,
+                began: None,
             })
         );
     }
@@ -480,6 +498,7 @@ mod tests {
                 description: r#"Run the "slow" audit"#.into(),
                 detached: false,
                 running_for: Duration::from_secs(180),
+                began: "2026-10-29T05:45:03Z".parse().ok(),
             })
         );
         // Looked in on later and still going: not a second start.
@@ -522,6 +541,7 @@ mod tests {
                 description: "verify".into(),
                 detached: false,
                 running_for: Duration::from_secs(120),
+                began: None,
             })
         );
 
@@ -558,6 +578,7 @@ mod tests {
                 description: "Run the audit".into(),
                 detached: false,
                 running_for: Duration::from_secs(90),
+                began: "2026-10-29T05:44:03Z".parse().ok(),
             })
         );
     }
@@ -579,6 +600,7 @@ mod tests {
                 description: "149".into(),
                 detached: false,
                 running_for: Duration::ZERO,
+                began: None,
             })
         );
     }
@@ -594,12 +616,16 @@ mod tests {
                     "read-1",
                     "<command with shellId: campaign is still running in detached background after 30s. You will be automatically notified when it completes.>"
                 )
+                // Dated, and still no start time: thirty seconds is how long this look
+                // waited, not how long the command has run.
+                .replace(r#""id":"d"}"#, r#""id":"d","timestamp":"2026-10-29T05:48:03.000Z"}"#)
             ),
             Some(LifecycleEvent::BackgroundStarted {
                 shell_id: "campaign".into(),
                 description: "campaign".into(),
                 detached: true,
                 running_for: Duration::from_secs(30),
+                began: None,
             })
         );
     }

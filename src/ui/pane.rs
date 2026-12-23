@@ -1445,6 +1445,7 @@ mod tests {
             description: format!("Run {shell}"),
             detached: true,
             running_for: Duration::ZERO,
+            began: None,
         };
 
         // A command in the background that nobody marked is, as often as not, a dev

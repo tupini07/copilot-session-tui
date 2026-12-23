@@ -15,6 +15,8 @@
 
 use std::time::{Duration, Instant};
 
+use chrono::{DateTime, Utc};
+
 use crate::events::lifecycle::LifecycleEvent;
 
 /// The tab marker for a session with watched work and nothing more pressing to show.
@@ -27,6 +29,8 @@ pub struct Command {
     pub description: String,
     pub detached: bool,
     pub started: Instant,
+    /// When the log says it began, which is what finds its shell among the processes.
+    pub began: Option<DateTime<Utc>>,
     pub watched: bool,
 }
 
@@ -62,6 +66,7 @@ impl BackgroundWork {
                 description,
                 detached,
                 running_for,
+                began,
             } => {
                 // A shell id used again is a new command; a mark made on the old one
                 // was about the old one.
@@ -76,6 +81,7 @@ impl BackgroundWork {
                     started: Instant::now()
                         .checked_sub(*running_for)
                         .unwrap_or_else(Instant::now),
+                    began: *began,
                     watched: false,
                 });
                 true
@@ -506,6 +512,56 @@ mod system {
     }
 }
 
+/// How long before the moment the log gives for a command its shell may have started,
+/// and how long after.
+///
+/// Copilot starts a fresh shell for every command, and the log does not name its
+/// process. Measured against the real CLI, the shell starts 0.05 to 0.7 seconds after
+/// the call is recorded and before the result is. A command started in the background
+/// is timed by its result, so its shell is the earlier of the two; one moved there
+/// later is timed back from the notice by a whole number of seconds, which can land
+/// on either side.
+const SHELL_STARTS_BEFORE: Duration = Duration::from_secs(3);
+const SHELL_STARTS_AFTER: Duration = Duration::from_secs(2);
+
+/// The listed shells that are the commands the log reported, one for each command
+/// that has one: the shell that started nearest the moment the command began.
+///
+/// Commands started in one breath have shells milliseconds apart, and which is whose
+/// cannot be told. It does not have to be: this only decides which rows to leave out,
+/// and leaving out one shell for each command is right whichever way round they go.
+fn shells_of_commands(
+    commands: &[Command],
+    listed: &[ProcessInfo],
+    listed_at: DateTime<Utc>,
+) -> Vec<ProcessIdentity> {
+    let mut began: Vec<DateTime<Utc>> = commands
+        .iter()
+        .filter_map(|command| command.began)
+        .collect();
+    began.sort();
+    let mut taken: Vec<ProcessIdentity> = Vec::new();
+    for began in began {
+        let nearest = listed
+            .iter()
+            .filter(|info| !taken.contains(&info.identity))
+            .filter_map(|info| {
+                let age = chrono::Duration::from_std(info.age?).ok()?;
+                let started = listed_at.checked_sub_signed(age)?;
+                let (earlier, allowed) = match (began - started).to_std() {
+                    Ok(earlier) => (earlier, SHELL_STARTS_BEFORE),
+                    Err(_) => ((started - began).to_std().ok()?, SHELL_STARTS_AFTER),
+                };
+                (earlier <= allowed).then_some((earlier, info.identity))
+            })
+            .min_by_key(|(gap, _)| *gap);
+        if let Some((_, shell)) = nearest {
+            taken.push(shell);
+        }
+    }
+    taken
+}
+
 /// What a row of the popup is about, so the selection stays on it while rows come
 /// and go underneath: commands end, and the process list arrives late.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -539,8 +595,13 @@ pub struct Popup {
     pub pane: crate::mux::PaneId,
     pub selected: Option<RowKey>,
     pub processes: ProcessList,
-    receiver: Option<std::sync::mpsc::Receiver<Result<Vec<ProcessInfo>, String>>>,
+    /// When the list was taken. A process's age is as of then, so this is what turns
+    /// it back into the moment the process started.
+    pub listed_at: Option<DateTime<Utc>>,
+    receiver: Option<std::sync::mpsc::Receiver<Listing>>,
 }
+
+type Listing = (Result<Vec<ProcessInfo>, String>, DateTime<Utc>);
 
 impl Popup {
     /// Open on `pane`, listing what runs under `root` on another thread: asking
@@ -550,7 +611,8 @@ impl Popup {
             Ok(root) => {
                 let (sender, receiver) = std::sync::mpsc::channel();
                 std::thread::spawn(move || {
-                    let _ = sender.send(list_processes().map(|all| descendants(&all, root)));
+                    let listed = list_processes().map(|all| descendants(&all, root));
+                    let _ = sender.send((listed, Utc::now()));
                 });
                 (ProcessList::Loading, Some(receiver))
             }
@@ -560,6 +622,7 @@ impl Popup {
             pane,
             selected: None,
             processes,
+            listed_at: None,
             receiver,
         }
     }
@@ -574,7 +637,10 @@ impl Popup {
             return false;
         };
         let result = match receiver.try_recv() {
-            Ok(result) => result,
+            Ok((result, listed_at)) => {
+                self.listed_at = Some(listed_at);
+                result
+            }
             Err(std::sync::mpsc::TryRecvError::Empty) => return false,
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                 Err("Could not list processes".to_string())
@@ -590,6 +656,11 @@ impl Popup {
 
     /// Commands first, as the log reported them; then the processes being watched;
     /// then the rest of what is running.
+    ///
+    /// A command and the shell it runs in are one job, and two rows for it read as two
+    /// jobs, each to be marked. The command's row is the one kept: it has the name
+    /// Copilot gave the job, and the log says when it ends. A shell the user marked
+    /// stays, since hiding it would leave a mark with no row to take it off from.
     pub fn rows(&self, work: &BackgroundWork, now: Instant) -> Vec<Row> {
         let mut rows: Vec<Row> = work
             .commands()
@@ -622,10 +693,15 @@ impl Popup {
                 kind: "process",
             }
         }));
+        let behind_a_command = match self.listed_at {
+            Some(listed_at) => shells_of_commands(work.commands(), listed, listed_at),
+            None => Vec::new(),
+        };
         rows.extend(
             listed
                 .iter()
                 .filter(|info| !work.is_watching_process(info.identity))
+                .filter(|info| !behind_a_command.contains(&info.identity))
                 .map(|info| Row {
                     key: RowKey::Process(info.identity),
                     label: info.label().to_string(),
@@ -669,6 +745,7 @@ mod tests {
             description: description.to_string(),
             detached: true,
             running_for: Duration::ZERO,
+            began: None,
         }
     }
 
@@ -692,6 +769,7 @@ mod tests {
             description: "Run the audit".into(),
             detached: false,
             running_for: Duration::from_secs(180),
+            began: None,
         });
         work.toggle_command("audit");
 
@@ -853,6 +931,117 @@ mod tests {
                 ("node.exe --flag", false, "process"),
             ]
         );
+    }
+
+    /// A command the log reported at `began`, and a popup whose list was taken at
+    /// `listed_at` holding shells of the given ages.
+    fn popup_listing(
+        began: &[(&str, Option<DateTime<Utc>>)],
+        listed_at: DateTime<Utc>,
+        ages: &[(u32, f64)],
+    ) -> (BackgroundWork, Popup) {
+        let mut work = BackgroundWork::default();
+        for (shell, began) in began {
+            work.apply(&LifecycleEvent::BackgroundStarted {
+                shell_id: shell.to_string(),
+                description: format!("Run {shell}"),
+                detached: false,
+                running_for: Duration::ZERO,
+                began: *began,
+            });
+        }
+        let mut popup = Popup::open(1, Err(String::new()));
+        popup.listed_at = Some(listed_at);
+        popup.processes = ProcessList::Loaded(
+            ages.iter()
+                .map(|(pid, age)| ProcessInfo {
+                    age: Some(Duration::from_secs_f64(*age)),
+                    ..process(*pid, 1, u64::from(*pid), "cmd.exe")
+                })
+                .collect(),
+        );
+        (work, popup)
+    }
+
+    fn labels(popup: &Popup, work: &BackgroundWork) -> Vec<String> {
+        popup
+            .rows(work, Instant::now())
+            .into_iter()
+            .map(|row| row.label)
+            .collect()
+    }
+
+    #[test]
+    fn a_command_and_the_shell_it_runs_in_are_one_row_and_not_two_jobs_to_mark() {
+        // Seen live: two jobs listed as four rows, each command once under the name
+        // Copilot gave it and once more as the shell running it.
+        let listed_at: DateTime<Utc> = "2026-12-23T17:00:00Z".parse().unwrap();
+        let hour_ago = "2026-12-23T16:00:00.700Z".parse().ok();
+        let (work, popup) = popup_listing(
+            &[("batch", hour_ago)],
+            listed_at,
+            // The batch's shell, started just before its result was recorded, and a
+            // shell from twenty minutes later that no command accounts for.
+            &[(8, 3600.0), (9, 2400.0)],
+        );
+
+        assert_eq!(labels(&popup, &work), ["Run batch", "cmd.exe --flag"]);
+        assert_eq!(
+            popup.rows(&work, Instant::now())[1].key,
+            RowKey::Process(ProcessIdentity { pid: 9, created: 9 })
+        );
+    }
+
+    #[test]
+    fn commands_started_together_each_leave_out_one_shell_and_no_more() {
+        let listed_at: DateTime<Utc> = "2026-12-23T17:00:00Z".parse().unwrap();
+        let began = "2026-12-23T16:59:00Z".parse().ok();
+        let (work, popup) = popup_listing(
+            &[("one", began), ("two", began)],
+            listed_at,
+            // Three shells within a breath of each other; only two are commands the
+            // log knows, so the third still has to be offered.
+            &[(8, 60.5), (9, 60.48), (10, 60.46)],
+        );
+
+        assert_eq!(
+            labels(&popup, &work),
+            ["Run one", "Run two", "cmd.exe --flag"]
+        );
+    }
+
+    #[test]
+    fn a_shell_is_only_left_out_for_a_command_known_to_have_begun_when_it_did() {
+        let listed_at: DateTime<Utc> = "2026-12-23T17:00:00Z".parse().unwrap();
+        // One command with no time in its record, one that began ten seconds after
+        // the only shell did: neither is evidence the shell is theirs.
+        let (work, popup) = popup_listing(
+            &[
+                ("untimed", None),
+                ("later", "2026-12-23T16:59:10Z".parse().ok()),
+            ],
+            listed_at,
+            &[(8, 60.0)],
+        );
+
+        assert_eq!(
+            labels(&popup, &work),
+            ["Run untimed", "Run later", "cmd.exe --flag"]
+        );
+    }
+
+    #[test]
+    fn a_shell_the_user_marked_keeps_its_row_so_the_mark_can_be_taken_off() {
+        let listed_at: DateTime<Utc> = "2026-12-23T17:00:00Z".parse().unwrap();
+        let (mut work, popup) = popup_listing(
+            &[("batch", "2026-12-23T16:59:00Z".parse().ok())],
+            listed_at,
+            &[(8, 60.3)],
+        );
+        work.toggle_process(ProcessIdentity { pid: 8, created: 8 }, "cmd.exe --flag");
+
+        assert_eq!(labels(&popup, &work), ["Run batch", "cmd.exe --flag"]);
+        assert_eq!(work.watched(), 1);
     }
 
     #[test]
