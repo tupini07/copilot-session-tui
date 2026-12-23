@@ -142,6 +142,9 @@ impl BackgroundTracker {
             .zip(timestamp(line))
             .and_then(|(started, now)| (now - started).to_std().ok())
             .filter(|elapsed| *elapsed <= LONGEST_BELIEVED_WAIT);
+        // Only shell calls are remembered, so this tells the command's own result from
+        // a later look at its shell.
+        let own_result = call.is_some();
         let description = call.and_then(|call| call.description);
         let written = timestamp(line);
         if let Some(rest) = after(line, STARTED) {
@@ -170,11 +173,16 @@ impl BackgroundTracker {
                 description: description.unwrap_or_else(|| id.to_string()),
                 detached: contains(said, b" in detached background "),
                 running_for: running_for.unwrap_or_default(),
-                // Without a figure for how long it has run, the moment of the notice
-                // is not when it began, and saying so would tie it to the wrong shell.
-                began: written.zip(running_for).and_then(|(written, running_for)| {
-                    written.checked_sub_signed(chrono::Duration::from_std(running_for).ok()?)
-                }),
+                // Only the command's own result can date it. A later look says "after
+                // 600 seconds" too, and means how long that look waited: seen on a real
+                // log, three in a row on one shell. Without a figure at all, the moment
+                // of the notice is not when it began either. A wrong date would tie the
+                // command to whatever shell did start then.
+                began: written.filter(|_| own_result).zip(running_for).and_then(
+                    |(written, running_for)| {
+                        written.checked_sub_signed(chrono::Duration::from_std(running_for).ok()?)
+                    },
+                ),
             });
         }
         if self.open.is_empty() {
@@ -608,6 +616,9 @@ mod tests {
                     "read-1",
                     "<command with shellId: campaign is still running in detached background after 30s. You will be automatically notified when it completes.>"
                 )
+                // Dated, and still no start time: thirty seconds is how long this look
+                // waited, not how long the command has run.
+                .replace(r#""id":"d"}"#, r#""id":"d","timestamp":"2026-10-29T05:48:03.000Z"}"#)
             ),
             Some(LifecycleEvent::BackgroundStarted {
                 shell_id: "campaign".into(),
