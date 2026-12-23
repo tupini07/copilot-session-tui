@@ -70,7 +70,7 @@ dump 02-typed-and-pasted
 # Esc sends nothing.
 press esc
 wait_gone Goes to 1 session now
-expect_not Fake Copilot received: [Broadcast
+expect_not Fake Copilot received: The PC
 
 press ctrl+b ctrl+b
 type broadcast
@@ -80,25 +80,27 @@ wait_for What every open session should know
 type The PC restarted after a power outage
 press enter
 wait_for Broadcast: sent to 1, waiting for 1, skipped 2
-wait_for Fake Copilot received: [Broadcast to every open session] The PC restarted after a power outage
+# As typed: no label in front, which would tell a session nothing.
+wait_for Fake Copilot received: The PC restarted after a power outage
+expect_not [Broadcast
 dump 03-sent-idle-session-has-it
 
 # The working session has not been interrupted, and gets it once its turn is over.
 press ctrl+b n
 wait_for --resume=00000002-0000-4000-8000-000000000002
-expect_not Fake Copilot received: [Broadcast
-wait_for Fake Copilot received: [Broadcast to every open session] The PC restarted after a power outage
+expect_not Fake Copilot received: The PC
+wait_for Fake Copilot received: The PC restarted after a power outage
 dump 04-working-session-got-it-after-its-turn
 
 # The draft is as it was left.
 press ctrl+b n
 wait_for --resume=00000003-0000-4000-8000-000000000003
 expect half typed thought
-expect_not [Broadcast
+expect_not The PC restarted
 dump 05-draft-untouched
 
 # The question was not answered with the broadcast.
 press ctrl+b n
 wait_for --resume=00000004-0000-4000-8000-000000000004
-expect_not [Broadcast
+expect_not The PC restarted
 dump 06-question-untouched

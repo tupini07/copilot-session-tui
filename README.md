@@ -520,7 +520,7 @@ listed, though their processes are.
 Some news is for every session at once: the machine restarted, a branch was force-pushed,
 a service they all use is down. Open Command Search (`prefix` `prefix`), type `broadcast`,
 press `Enter`, type the message once and press `Enter` again. Each session receives it as
-a prompt of yours starting with `[Broadcast to every open session]`.
+a prompt of yours, exactly as you typed it.
 
 The line under the box says where the message would go before you send it:
 
