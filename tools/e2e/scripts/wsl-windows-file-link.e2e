@@ -1,0 +1,40 @@
+# Run this one inside WSL; anywhere else it fails, since there is no Windows drive to
+# find. A session in WSL links to a page it wrote on the Windows side as
+# `file:///C:/...`. Ctrl+click on that used to say "/C:/... does not exist", because
+# the drive was never read as the folder WSL mounts it at.
+
+size 110x30
+arg --mux
+session app Existing app session
+# As over SSH, so the click says which file it means instead of opening an Explorer
+# window on the desktop of whoever runs the script.
+env SSH_TTY=1
+
+wait_for Existing app session
+press enter
+wait_for Fake Copilot is idling
+
+# A file every Windows has.
+type e2e:link file:///C:/Windows/win.ini Round two - blind competition
+press enter
+wait_for blind competition
+click_on ctrl+left blind competition
+wait_for Not opened: /mnt/c/Windows/win.ini is on
+expect_not does not exist
+dump 01-drive-read-as-its-mount
+
+# Written out bare, the way Windows writes it.
+type e2e:link C:\Windows\win.ini Hat fix - before and after
+press enter
+wait_for before and after
+click_on ctrl+left before and after
+wait_for Not opened: /mnt/c/Windows/win.ini is on
+dump 02-bare-windows-path
+
+# A handler that acts on a click is still refused, not looked for on a drive.
+type e2e:link ms-settings:privacy Privacy settings
+press enter
+wait_for Privacy settings
+click_on ctrl+left Privacy
+wait_for Not opened: CST only follows web links and local files, not ms-settings:privacy
+dump 03-scheme-still-refused

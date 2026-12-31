@@ -646,6 +646,8 @@ text such as "Open the report".
   That is what makes them work when CST runs on another computer over SSH.
 - **File links** are opened by CST, which shows the file selected in its folder rather than
   running it. Over SSH the file is on the other computer, so CST says so instead.
+  Inside WSL they open on the Windows side, in Explorer or your Windows browser, and a
+  link to a Windows drive such as `file:///C:/...` finds the file where WSL mounts it.
 - **Anything else** — `ms-settings:`, `vscode:` and the like — is refused.
 
 **Ctrl+click a picture Copilot read** to see it. Outside CST, Copilot draws an image it

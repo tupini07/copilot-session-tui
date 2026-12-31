@@ -25,6 +25,13 @@
 //! Every other scheme is refused outright — `ms-settings:`, `vscode:` and friends are
 //! handlers that act on a click, and nothing an agent printed should be able to reach them.
 //!
+//! Inside WSL the desktop is Windows, and both halves of a file link have to cross over.
+//! A session there writes a page into the Windows temp folder and links to it as
+//! `file:///C:/Users/...`, which names nothing on the Linux side until the drive is read
+//! as the folder WSL mounts it at. And there is usually no `xdg-open` to hand anything to,
+//! so what opens a page or shows a folder is Windows' own Explorer, given the path in the
+//! form Windows writes it.
+//!
 //! Nothing here goes through a shell. The one place Windows forces a hand-built command line
 //! — Explorer's `/select,` — is guarded by refusing any path containing a quote.
 
@@ -48,6 +55,71 @@ pub enum Target {
 
 /// Decide what a link's target is, or refuse it.
 pub fn classify(raw: &str) -> Option<Target> {
+    classify_on(raw, wsl_drives())
+}
+
+/// The folder WSL mounts the Windows drives under, with its closing slash, when CST is
+/// running inside WSL; `None` anywhere else.
+///
+/// Read once: links are classified while a pane is drawn, far too often to look again.
+pub fn wsl_drives() -> Option<&'static str> {
+    static DRIVES: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    DRIVES
+        .get_or_init(|| {
+            // Under test nothing depends on where the tests happen to be run.
+            if cfg!(test) || !running_in_wsl(|name| std::env::var_os(name).is_some()) {
+                return None;
+            }
+            let settings = std::fs::read_to_string("/etc/wsl.conf").unwrap_or_default();
+            Some(drives_folder(&settings))
+        })
+        .as_deref()
+}
+
+/// WSL sets these for everything it starts. Takes a lookup for the same reason
+/// [`running_over_ssh`] does.
+pub fn running_in_wsl(is_set: impl Fn(&str) -> bool) -> bool {
+    cfg!(target_os = "linux") && ["WSL_DISTRO_NAME", "WSL_INTEROP"].into_iter().any(is_set)
+}
+
+/// Where `/etc/wsl.conf` says the drives are mounted: `root` under `[automount]`, and
+/// `/mnt/` when it does not say.
+fn drives_folder(settings: &str) -> String {
+    let mut in_automount = false;
+    let mut folder = "/mnt/".to_string();
+    for line in settings.lines().map(str::trim) {
+        if line.starts_with('[') {
+            in_automount = line.eq_ignore_ascii_case("[automount]");
+        } else if in_automount {
+            if let Some((key, value)) = line.split_once('=') {
+                let value = value.trim().trim_matches('"');
+                if key.trim().eq_ignore_ascii_case("root") && value.starts_with('/') {
+                    folder = value.to_string();
+                }
+            }
+        }
+    }
+    if !folder.ends_with('/') {
+        folder.push('/');
+    }
+    folder
+}
+
+/// The drive letter and the rest of a path written the Windows way: `C:/x`, `C:\x`, or
+/// `/C:/x` as it comes out of a `file:` URL. The rest keeps its leading separator.
+///
+/// One letter, a colon and a separator, and nothing else: any other colon is a scheme,
+/// and a scheme has to go on being refused.
+fn windows_drive_path(text: &str) -> Option<(char, &str)> {
+    let text = text.strip_prefix('/').unwrap_or(text);
+    let mut chars = text.chars();
+    let drive = chars.next().filter(char::is_ascii_alphabetic)?;
+    let rest = chars.as_str().strip_prefix(':')?;
+    (rest.starts_with('/') || rest.starts_with('\\')).then_some((drive, rest))
+}
+
+/// [`classify`], given where WSL mounts the Windows drives if CST is running in it.
+fn classify_on(raw: &str, wsl_drives: Option<&str>) -> Option<Target> {
     let raw = raw.trim();
     if raw.is_empty() || raw.chars().any(char::is_control) {
         return None;
@@ -60,6 +132,22 @@ pub fn classify(raw: &str) -> Option<Target> {
             return None;
         }
         return Some(Target::Web(raw.to_string()));
+    }
+    if let Some(drives) = wsl_drives {
+        let named = if lower.starts_with("file:") {
+            let (authority, path) = file_url_parts(&raw["file:".len()..])?;
+            is_this_machine(authority).then_some(path)
+        } else {
+            Some(raw.to_string())
+        };
+        if let Some((drive, rest)) = named.as_deref().and_then(windows_drive_path) {
+            let path = format!(
+                "{drives}{}{}",
+                drive.to_ascii_lowercase(),
+                rest.replace('\\', "/")
+            );
+            return (!path.contains('"')).then(|| Target::File(PathBuf::from(path)));
+        }
     }
     let path = if lower.starts_with("file:") {
         file_url_path(&raw["file:".len()..])?
@@ -137,15 +225,8 @@ fn under(folder: &Path, relative: &str) -> Option<PathBuf> {
 
 /// Turn the part of a `file:` URL after the scheme into a local path.
 fn file_url_path(rest: &str) -> Option<PathBuf> {
-    let (authority, path) = match rest.strip_prefix("//") {
-        Some(after) => match after.find('/') {
-            Some(slash) => (&after[..slash], &after[slash..]),
-            None => (after, ""),
-        },
-        None => ("", rest),
-    };
-    let path = percent_decode(path)?;
-    let local = authority.is_empty() || authority.eq_ignore_ascii_case("localhost");
+    let (authority, path) = file_url_parts(rest)?;
+    let local = is_this_machine(authority);
 
     if cfg!(windows) {
         let path = path.replace('/', "\\");
@@ -183,6 +264,22 @@ fn percent_decode(text: &str) -> Option<String> {
 
 /// Whether this process was started inside an SSH session.
 ///
+/// The machine a `file:` URL names, and the path on it with its escapes undone.
+fn file_url_parts(rest: &str) -> Option<(&str, String)> {
+    let (authority, path) = match rest.strip_prefix("//") {
+        Some(after) => match after.find('/') {
+            Some(slash) => (&after[..slash], &after[slash..]),
+            None => (after, ""),
+        },
+        None => ("", rest),
+    };
+    Some((authority, percent_decode(path)?))
+}
+
+fn is_this_machine(authority: &str) -> bool {
+    authority.is_empty() || authority.eq_ignore_ascii_case("localhost")
+}
+
 /// OpenSSH sets these for the remote shell on Linux and on Windows, and anything started
 /// from it — tmux included — inherits them. Takes a lookup rather than reading the
 /// environment itself so tests do not depend on how they were launched.
@@ -286,6 +383,9 @@ fn open_with_default_app(path: &Path) -> Result<()> {
 /// Open a file with whatever its type is associated with. See the Windows version.
 #[cfg(not(windows))]
 fn open_with_default_app(path: &Path) -> Result<()> {
+    if wsl_drives().is_some() {
+        return explorer_from_wsl(&[], path);
+    }
     let program = if cfg!(target_os = "macos") {
         "open"
     } else {
@@ -336,6 +436,12 @@ fn select_in_folder(path: &Path) -> Result<()> {
 
 #[cfg(not(any(windows, target_os = "macos")))]
 fn select_in_folder(path: &Path) -> Result<()> {
+    if wsl_drives().is_some() {
+        // Its own argument, and not joined to the path as Explorer is given it on
+        // Windows: WSL quotes an argument holding a space, and Explorer does not
+        // know a quoted `/select,path`. Tried both ways from a real WSL.
+        return explorer_from_wsl(&["/select,"], path);
+    }
     // There is no portable way to select a file, so show the folder it lives in.
     let folder = if path.is_dir() {
         path
@@ -345,7 +451,47 @@ fn select_in_folder(path: &Path) -> Result<()> {
     open_folder(folder)
 }
 
+/// Hand a path to Windows' Explorer from inside WSL, written the way Windows writes it.
+///
+/// `wslpath` does the writing, so a file on the Linux side comes out as the network
+/// path Windows reaches it by. Both programs are run directly with the path as an
+/// argument; nothing is put together for a shell to read.
+#[cfg(not(windows))]
+fn explorer_from_wsl(before: &[&str], path: &Path) -> Result<()> {
+    let written = Command::new("wslpath")
+        .arg("-w")
+        .arg(path)
+        .output()
+        .context("Could not run wslpath")?;
+    let windows_path = String::from_utf8_lossy(&written.stdout).trim().to_string();
+    if !written.status.success() || windows_path.is_empty() {
+        bail!("{} has no path Windows can open", path.display());
+    }
+    // Explorer splits what it is given at commas, quoted or not, and then shows
+    // some other folder. Tried from a real WSL in every form; none got through.
+    if windows_path.contains(',') {
+        bail!("Explorer cannot be given a name with a comma in it: {windows_path}");
+    }
+    let run = |program: &str| {
+        Command::new(program)
+            .args(before)
+            .arg(&windows_path)
+            .spawn()
+    };
+    // Normally on the path WSL adds; a setup that leaves Windows' folders off it still
+    // has the drive mounted.
+    let by_drive = format!("{}c/Windows/explorer.exe", wsl_drives().unwrap_or("/mnt/"));
+    run("explorer.exe")
+        .or_else(|_| run(&by_drive))
+        .context("Could not start Windows Explorer from WSL")?;
+    Ok(())
+}
+
 fn open_folder(folder: &Path) -> Result<()> {
+    #[cfg(not(windows))]
+    if wsl_drives().is_some() {
+        return explorer_from_wsl(&[], folder);
+    }
     let program = if cfg!(windows) {
         "explorer.exe"
     } else if cfg!(target_os = "macos") {
@@ -396,6 +542,91 @@ mod tests {
         assert_eq!(classify("https://example.com/\" & calc"), None);
         assert_eq!(classify("https://example.com/a b"), None);
         assert_eq!(classify("https://example.com/\u{7}"), None);
+    }
+
+    fn file_on_wsl(raw: &str) -> Option<String> {
+        match classify_on(raw, Some("/mnt/"))? {
+            Target::File(path) => Some(path.to_string_lossy().into_owned()),
+            Target::Web(_) => None,
+        }
+    }
+
+    #[test]
+    fn inside_wsl_a_link_to_a_windows_drive_names_the_file_where_the_drive_is_mounted() {
+        // Seen live: a session in WSL wrote its page to the Windows temp folder and
+        // linked to it, and the click said "/C:/Users/... does not exist".
+        assert_eq!(
+            file_on_wsl("file:///C:/Users/ANDREA~1/AppData/Local/Temp/Contest-e5cca6a6.html")
+                .as_deref(),
+            Some("/mnt/c/Users/ANDREA~1/AppData/Local/Temp/Contest-e5cca6a6.html")
+        );
+        assert_eq!(
+            file_on_wsl("file:///D:/my%20reports/a.html").as_deref(),
+            Some("/mnt/d/my reports/a.html")
+        );
+        // Written out bare, either way round.
+        assert_eq!(
+            file_on_wsl(r"C:\Users\me\a.html").as_deref(),
+            Some("/mnt/c/Users/me/a.html")
+        );
+        assert_eq!(
+            file_on_wsl("c:/Users/me/a.html").as_deref(),
+            Some("/mnt/c/Users/me/a.html")
+        );
+        // Where the drives are mounted is the user's to change.
+        assert_eq!(
+            classify_on("file:///C:/a.html", Some("/win/")),
+            Some(Target::File(PathBuf::from("/win/c/a.html")))
+        );
+    }
+
+    #[test]
+    fn inside_wsl_only_a_drive_letter_is_read_as_a_drive_and_a_scheme_is_still_refused() {
+        for refused in [
+            "ms-settings:privacy",
+            "vscode://file/C:/x",
+            "cmd:/c/calc",
+            "C:relative.html",
+            "C:",
+            "file:///C:/a\"b.html",
+        ] {
+            assert_eq!(classify_on(refused, Some("/mnt/")), None, "{refused}");
+        }
+        // A drive on some other machine is not one mounted here.
+        assert!(
+            file_on_wsl("file://server/C:/x.html").is_none_or(|path| !path.starts_with("/mnt/"))
+        );
+        assert!(matches!(
+            classify_on("https://example.com/C:/x", Some("/mnt/")),
+            Some(Target::Web(_))
+        ));
+    }
+
+    #[test]
+    fn outside_wsl_a_link_to_a_windows_drive_means_what_it_always_did() {
+        assert_eq!(
+            classify_on("file:///C:/a.html", None),
+            classify("file:///C:/a.html")
+        );
+    }
+
+    #[test]
+    fn the_folder_the_drives_are_mounted_under_is_read_from_wsls_settings() {
+        assert_eq!(drives_folder(""), "/mnt/");
+        assert_eq!(drives_folder("[boot]\nsystemd=true\n"), "/mnt/");
+        assert_eq!(drives_folder("[automount]\nroot = /win\n"), "/win/");
+        assert_eq!(drives_folder("[automount]\nroot=\"/\"\n"), "/");
+        // The same key under another heading is somebody else's setting.
+        assert_eq!(drives_folder("[user]\nroot = /home\n"), "/mnt/");
+    }
+
+    #[test]
+    fn wsl_is_told_by_what_it_sets_for_everything_it_starts() {
+        assert!(!running_in_wsl(|_| false));
+        assert_eq!(
+            running_in_wsl(|name| name == "WSL_DISTRO_NAME"),
+            cfg!(target_os = "linux")
+        );
     }
 
     #[test]
