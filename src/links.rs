@@ -470,7 +470,12 @@ fn explorer_from_wsl(before: &[&str], path: &Path) -> Result<()> {
     // Explorer splits what it is given at commas, quoted or not, and then shows
     // some other folder. Tried from a real WSL in every form; none got through.
     if windows_path.contains(',') {
-        bail!("Explorer cannot be given a name with a comma in it: {windows_path}");
+        // The name alone: the status line has no room for the folders before it.
+        let name = path
+            .file_name()
+            .unwrap_or(path.as_os_str())
+            .to_string_lossy();
+        bail!("Explorer cannot take a path with a comma in it: {name}");
     }
     let run = |program: &str| {
         Command::new(program)
